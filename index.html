@@ -26,11 +26,12 @@ h2 { font-size: 1.15rem; margin: 0 0 14px; }
 .date small { display: block; color: #6b7280; font-size: .78rem; font-weight: 500; margin-bottom: 4px; }
 .field { margin: 14px 0; }
 label { display: block; font-size: .9rem; color: #4b5563; margin-bottom: 6px; }
-input[type="number"], select {
+input[type="number"], input[type="date"], select {
   width: 100%; min-height: 54px; padding: 10px 12px;
   border: 1px solid #d1d5db; border-radius: 10px;
   background: #fff; color: #111827; font-size: 1.35rem;
 }
+input[type="date"] { font-size: 1.1rem; }
 input:focus, select:focus { outline: 2px solid #93c5fd; border-color: #2563eb; }
 input[type="number"] { text-align: right; font-variant-numeric: tabular-nums; }
 .result {
@@ -70,6 +71,20 @@ th:first-child, td:first-child { text-align: left; }
 .manage-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
 .empty { text-align: center; color: #6b7280; padding: 24px 8px; }
 .hidden { display: none !important; }
+.edit-btn { padding: 6px 12px; min-height: 36px; font-size: .8rem; }
+.dialog-overlay {
+  position: fixed; inset: 0; z-index: 100;
+  background: rgba(17, 24, 39, .55);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.dialog-card {
+  background: #fff; border-radius: 14px; padding: 20px;
+  max-width: 420px; width: 100%;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, .25);
+}
+.dialog-card h2 { text-align: center; }
+.dialog-card p { color: #4b5563; font-size: .92rem; line-height: 1.6; white-space: pre-line; }
+.dialog-buttons { display: grid; gap: 8px; margin-top: 14px; }
 @media (min-width: 480px) {
   body { padding: 24px; }
   .panel { padding: 22px; }
@@ -82,7 +97,11 @@ th:first-child, td:first-child { text-align: left; }
 
   <section id="entryView" class="view active">
     <div class="panel">
-      <div class="date"><small>前日の日付</small><span id="businessDate">----</span></div>
+      <div class="date"><small>入力する日付</small><span id="businessDate">----</span></div>
+      <div class="field">
+        <label for="dateInput">日付（過去の日を選ぶと訂正できます）</label>
+        <input id="dateInput" type="date">
+      </div>
       <div class="field">
         <label for="totalInput">売上（円）</label>
         <input id="totalInput" type="number" inputmode="numeric" min="0" step="1" placeholder="売上を入力">
@@ -96,6 +115,7 @@ th:first-child, td:first-child { text-align: left; }
       </div>
       <p id="saveStatus" class="status">金額を入力すると自動保存します</p>
       <button id="copyButton" class="primary" style="width:100%; margin-top:8px">入力した値をコピー</button>
+      <button id="deleteButton" class="danger hidden" style="width:100%; margin-top:8px">この日のデータを削除</button>
     </div>
 
     <div class="panel">
@@ -111,6 +131,7 @@ th:first-child, td:first-child { text-align: left; }
       <div class="manage-buttons">
         <button id="backupButton" class="secondary">JSONバックアップ</button>
         <button id="restoreButton" class="secondary">JSON復元</button>
+        <button id="csvButton" class="secondary">CSV書き出し</button>
       </div>
       <input id="restoreFile" type="file" accept=".json,application/json" class="hidden">
       <p class="muted">データはこのブラウザ内に保存されます。定期的にバックアップしてください。</p>
@@ -154,6 +175,14 @@ th:first-child, td:first-child { text-align: left; }
   <p id="globalStatus" class="status" aria-live="polite"></p>
 </div>
 
+<div id="dialogOverlay" class="dialog-overlay hidden">
+  <div class="dialog-card">
+    <h2 id="dialogTitle"></h2>
+    <p id="dialogText"></p>
+    <div id="dialogButtons" class="dialog-buttons"></div>
+  </div>
+</div>
+
 <script>
 "use strict";
 
@@ -175,7 +204,7 @@ function previousDateString() {
   const previous = new Date(Date.UTC(y, m - 1, d - 1));
   return previous.toISOString().slice(0, 10);
 }
-const businessDate = previousDateString();
+let currentDate = previousDateString();
 
 function formatDate(date) {
   const [y, m, d] = date.split("-").map(Number);
@@ -206,9 +235,34 @@ function saveRecords() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
     return true;
   } catch (e) {
-    alert("保存できませんでした。ブラウザの保存容量などを確認してください。");
+    showDialog({
+      title: "保存できませんでした",
+      text: "ブラウザの保存容量などを確認してください。",
+      buttons: [{ label: "OK", value: true, kind: "primary" }]
+    });
     return false;
   }
+}
+
+// 画面内ダイアログ（ブラウザ標準のalert/confirm/promptは使わない）
+function showDialog({ title, text, buttons }) {
+  return new Promise((resolve) => {
+    $("dialogTitle").textContent = title || "";
+    $("dialogText").textContent = text || "";
+    const box = $("dialogButtons");
+    box.innerHTML = "";
+    buttons.forEach((b) => {
+      const btn = document.createElement("button");
+      btn.textContent = b.label;
+      if (b.kind) btn.className = b.kind;
+      btn.addEventListener("click", () => {
+        $("dialogOverlay").classList.add("hidden");
+        resolve(b.value);
+      });
+      box.appendChild(btn);
+    });
+    $("dialogOverlay").classList.remove("hidden");
+  });
 }
 function findRecord(date) {
   return records.find(r => r.date === date);
@@ -228,7 +282,10 @@ function readInputs() {
   const total = Number(totalText), bento = Number(bentoText);
   if (!Number.isSafeInteger(total) || !Number.isSafeInteger(bento)
       || total < 0 || bento < 0 || bento > total) return null;
-  return { date: businessDate, total, bento, inside: total - bento };
+  return { date: currentDate, total, bento, inside: total - bento };
+}
+function refreshDeleteButton() {
+  $("deleteButton").classList.toggle("hidden", !findRecord(currentDate));
 }
 function updateCalculation() {
   const total = Number($("totalInput").value || 0);
@@ -242,24 +299,56 @@ function updateCalculation() {
       : "金額を入力すると自動保存します";
     return;
   }
-  const index = records.findIndex(r => r.date === businessDate);
+  const index = records.findIndex(r => r.date === currentDate);
   const record = { date: value.date, total: value.total, bento: value.bento };
   if (index >= 0) records[index] = record;
   else records.push(record);
   records.sort((a, b) => a.date.localeCompare(b.date));
-  if (saveRecords()) $("saveStatus").textContent = "保存しました";
+  if (saveRecords()) {
+    $("saveStatus").textContent = "保存しました";
+    refreshDeleteButton();
+  }
 }
 function loadEntry() {
-  $("businessDate").textContent = formatDate(businessDate);
-  const existing = findRecord(businessDate);
+  $("businessDate").textContent = formatDate(currentDate);
+  $("dateInput").value = currentDate;
+  const existing = findRecord(currentDate);
   $("totalInput").value = existing ? existing.total : "";
   $("bentoInput").value = existing ? existing.bento : "";
   updateCalculation();
+  refreshDeleteButton();
+}
+function editDate(date) {
+  currentDate = date;
+  showView("entryView");
+  loadEntry();
+}
+async function deleteCurrent() {
+  const existing = findRecord(currentDate);
+  if (!existing) return;
+  const ok = await showDialog({
+    title: "データを削除",
+    text: `${formatDate(existing.date)}\n売上：${yen(existing.total)}／弁当売上：${yen(existing.bento)}\nこの日のデータを削除しますか？`,
+    buttons: [
+      { label: "削除する", value: true, kind: "danger" },
+      { label: "キャンセル", value: false, kind: "" }
+    ]
+  });
+  if (!ok) return;
+  records = records.filter(r => r.date !== currentDate);
+  if (saveRecords()) {
+    loadEntry();
+    $("globalStatus").textContent = `${formatDate(currentDate)}のデータを削除しました`;
+  }
 }
 async function copyEntry() {
   const value = readInputs();
   if (!value) {
-    alert("売上と弁当売上を正しく入力してください。");
+    showDialog({
+      title: "入力エラー",
+      text: "売上と弁当売上を正しく入力してください。",
+      buttons: [{ label: "OK", value: true, kind: "primary" }]
+    });
     return;
   }
   const text = `${formatDate(value.date)}\n売上：${value.total.toLocaleString("ja-JP")}円\n店内売上：${value.inside.toLocaleString("ja-JP")}円\n弁当売上：${value.bento.toLocaleString("ja-JP")}円`;
@@ -276,14 +365,15 @@ async function copyEntry() {
     $("saveStatus").textContent = ok ? "入力内容をコピーしました" : "コピーできませんでした";
   }
 }
-function tableHTML(rows, includeDate = true) {
+function tableHTML(rows, includeDate = true, editable = false) {
   if (!rows.length) return '<p class="empty">データがありません</p>';
   const body = rows.map(r => `<tr>
     ${includeDate ? `<td>${formatDate(r.date)}</td>` : ""}
     <td>${yen(r.total)}</td><td>${yen(r.total - r.bento)}</td><td>${yen(r.bento)}</td>
+    ${editable ? `<td><button class="edit-btn" data-edit-date="${r.date}">編集</button></td>` : ""}
   </tr>`).join("");
   return `<table><thead><tr>${includeDate ? "<th>日付</th>" : ""}
-    <th>売上</th><th>店内</th><th>弁当</th></tr></thead><tbody>${body}</tbody></table>`;
+    <th>売上</th><th>店内</th><th>弁当</th>${editable ? "<th></th>" : ""}</tr></thead><tbody>${body}</tbody></table>`;
 }
 function totals(rows) {
   return rows.reduce((sum, r) => {
@@ -302,35 +392,35 @@ function summaryHTML(sum, count) {
 function renderList() {
   const rows = [...records].sort((a, b) => b.date.localeCompare(a.date));
   $("recordCount").textContent = `${rows.length}件`;
-  $("listTable").innerHTML = tableHTML(rows);
+  $("listTable").innerHTML = tableHTML(rows, true, true);
 }
 function fillSelectors() {
   const oldMonth = $("monthSelect").value;
   const oldYear = $("yearSelect").value;
   const months = new Set(records.map(r => r.date.slice(0, 7)));
-  months.add(businessDate.slice(0, 7));
+  months.add(previousDateString().slice(0, 7));
   const monthList = [...months].sort().reverse();
   $("monthSelect").innerHTML = monthList
     .map(m => `<option value="${m}">${m.replace("-", "年")}月</option>`).join("");
-  $("monthSelect").value = monthList.includes(oldMonth) ? oldMonth : businessDate.slice(0, 7);
+  $("monthSelect").value = monthList.includes(oldMonth) ? oldMonth : previousDateString().slice(0, 7);
 
   const years = new Set(records.map(r => r.date.slice(0, 4)));
-  years.add(businessDate.slice(0, 4));
+  years.add(previousDateString().slice(0, 4));
   const yearList = [...years].sort().reverse();
   $("yearSelect").innerHTML = yearList
     .map(y => `<option value="${y}">${y}年</option>`).join("");
-  $("yearSelect").value = yearList.includes(oldYear) ? oldYear : businessDate.slice(0, 4);
+  $("yearSelect").value = yearList.includes(oldYear) ? oldYear : previousDateString().slice(0, 4);
 }
 function renderMonth() {
   fillSelectors();
-  const month = $("monthSelect").value || businessDate.slice(0, 7);
+  const month = $("monthSelect").value || previousDateString().slice(0, 7);
   const rows = records.filter(r => r.date.startsWith(month)).sort((a, b) => a.date.localeCompare(b.date));
   $("monthSummary").innerHTML = summaryHTML(totals(rows), rows.length);
   $("monthTable").innerHTML = tableHTML(rows);
 }
 function renderYear() {
   fillSelectors();
-  const year = $("yearSelect").value || businessDate.slice(0, 4);
+  const year = $("yearSelect").value || previousDateString().slice(0, 4);
   const rows = records.filter(r => r.date.startsWith(year));
   $("yearSummary").innerHTML = summaryHTML(totals(rows), rows.length);
   const monthly = Array.from({ length: 12 }, (_, i) => {
@@ -371,12 +461,27 @@ $("restoreFile").addEventListener("change", async (event) => {
     if (!Array.isArray(imported) || !imported.every(validRecord)) {
       throw new Error("データ形式が正しくありません");
     }
-    const mode = prompt(
-      "復元方法を選んでください。\n1：追加（同じ日付はバックアップ側で上書き）\n2：全件上書き（現在のデータを置き換え）\n0：キャンセル",
-      "1"
-    );
+    const mode = await showDialog({
+      title: "復元方法の選択",
+      text: "バックアップの復元方法を選んでください。",
+      buttons: [
+        { label: "追加（同じ日付はバックアップ側で上書き）", value: "1", kind: "primary" },
+        { label: "全件上書き（現在のデータを置き換え）", value: "2", kind: "danger" },
+        { label: "キャンセル", value: "0", kind: "" }
+      ]
+    });
     if (mode !== "1" && mode !== "2") return;
-    if (mode === "2" && !confirm("現在の売上データをすべて置き換えます。よろしいですか？")) return;
+    if (mode === "2") {
+      const ok = await showDialog({
+        title: "全件上書きの確認",
+        text: "現在の売上データをすべて置き換えます。よろしいですか？",
+        buttons: [
+          { label: "置き換える", value: true, kind: "danger" },
+          { label: "キャンセル", value: false, kind: "" }
+        ]
+      });
+      if (!ok) return;
+    }
     if (mode === "2") {
       records = imported.map(r => ({ date: r.date, total: r.total, bento: r.bento }));
     } else {
@@ -390,17 +495,52 @@ $("restoreFile").addEventListener("change", async (event) => {
       loadEntry();
     }
   } catch (e) {
-    alert("復元できませんでした。\n" + e.message);
+    showDialog({
+      title: "復元できませんでした",
+      text: e.message,
+      buttons: [{ label: "OK", value: true, kind: "primary" }]
+    });
   } finally {
     event.target.value = "";
   }
 });
+function exportCsv() {
+  const rows = [...records].sort((a, b) => a.date.localeCompare(b.date));
+  const lines = rows.map(r => `${r.date},${r.total},${r.total - r.bento},${r.bento}`);
+  const csv = "\uFEFF" + ["日付,売上,店内売上,弁当売上", ...lines].join("\r\n");
+  const blob = new Blob([csv], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `売上データ_${japanDateString()}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  $("globalStatus").textContent = "CSVファイルを作成しました";
+}
 
 $("totalInput").addEventListener("input", updateCalculation);
 $("bentoInput").addEventListener("input", updateCalculation);
 $("copyButton").addEventListener("click", copyEntry);
 $("backupButton").addEventListener("click", backup);
 $("restoreButton").addEventListener("click", restore);
+$("csvButton").addEventListener("click", exportCsv);
+$("deleteButton").addEventListener("click", deleteCurrent);
+$("dateInput").addEventListener("change", () => {
+  const value = $("dateInput").value;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    currentDate = value;
+    loadEntry();
+  } else {
+    $("dateInput").value = currentDate;
+  }
+});
+$("listTable").addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-edit-date]");
+  if (btn) editDate(btn.dataset.editDate);
+});
+$("dateInput").max = japanDateString();
 document.querySelectorAll("[data-view]").forEach(button => {
   button.addEventListener("click", () => showView(button.dataset.view));
 });
