@@ -55,6 +55,14 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .view { display: none; }
 .view.active { display: block; }
 .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+/* 戻るボタンは親指が届くよう画面右下に固定表示する */
+.backButton {
+  position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 60; padding: 14px 26px; border-radius: 999px;
+  background: #2563eb; color: #fff; font-size: 1rem;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .25);
+}
+#listView.active, #monthView.active, #yearView.active { padding-bottom: 84px; }
 .toolbar select { min-height: 42px; font-size: 1rem; flex: 1; }
 .table-wrap { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: .83rem; white-space: nowrap; }
